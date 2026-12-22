@@ -1,10 +1,35 @@
-<!DOCTYPE html>
+#!/usr/bin/env python3
+"""Encrypt a standalone HTML report into a password-protected page.
+
+Usage:
+  python3 protect.py input.html output.html "password" "Page title"
+  python3 protect.py --gen          # print a new long random password
+
+The output page holds only ciphertext (AES-256-GCM, key from PBKDF2-SHA256,
+600,000 iterations). The browser decrypts it with Web Crypto after the
+visitor enters the password. The repo is public, so every report needs its
+own long random password (use --gen; never reuse or shorten).
+"""
+import base64, os, sys, html, secrets
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
+
+ITER = 600_000
+ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no look-alikes
+
+def gen_password(groups=5, size=5):
+    """~140 bits: 25 random chars from a 54-char alphabet, in dash groups."""
+    return "-".join("".join(secrets.choice(ALPHABET) for _ in range(size))
+                    for _ in range(groups))
+
+TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Test report | Scalomedia</title>
+<title>__TITLE__ | Scalomedia</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
@@ -25,14 +50,14 @@
 <body>
 <form class="card" id="f">
   <div class="brand">Scalomedia</div>
-  <h1>Test report</h1>
+  <h1>__TITLE__</h1>
   <label for="p">Password</label>
   <input id="p" type="password" autocomplete="current-password" autofocus required>
   <button id="b" type="submit">Open report</button>
   <div class="err" id="e"></div>
 </form>
 <script>
-const DATA="QQV/oNt6MSvCVhA1RAVXoyD/scnEaTSer5ABI/h4vRWboC5HBxXSRV9pw59OLUc7l1aUIx3hBAyv7O9dbZeNurDSEI5epWg0O8nUD5A3p9EsYg6KRklidYctbl0yAuhyrQf05MuLB9gRl+FjLhRxZoonDYLaauDNvsxFXKDAOfwYZZ+E5iq/T240CKMyxd5UtNpYq+poMktb3OnFMGsjz4KyyOjNp0ew9a22vqmPxWGwjPB81n0vKBo+nOKQ/kYoQzrIXYhn73EXz2h5fmqxt+wYRNPrjrCaSDDw3lGbssvMu3dcnFs0dSf7xyiNkYW1fAwLLlY8D4ZuKFv+itu2lVg14UkE5mq6dLpABOpLPkcceSEFkH744JtMnlActT2FiZH4znRlj6J3yAwDkUOQ98ugm56DhltRPNj/M6IuC4fVNocu08dwqMK2pzhs28yT5kKsryOx1KpbKwditIhEBZ+nL41h2mqekF16L6ZXpdw0WCfAjnCSKFHZO0GN86gP1dw5t8nJ5hPWeRbmMko7KpSt50qfvImVSTA+LNB08nYiGL6zE71xiwiU3wWwLOnxV9Xvvr4Vv1iKqJ6E4F/rRW4etta141BXQ28YL6Ind7dSQXOsdZq0EeyfFz94Hw90U/8Fq7R9eh9E7tygZxEaG7WwLnLyAv/Z/WuTEk+O48Rd/oXm8CXaojBNm+iZqc8AgyfhFnenCjvB3Y6j3yd6HaD6Oyq55mR2jN0D+PKc67CXhidjnC6OD+UdSPVoSdnURkvJxcElC8qTWjKUR514uPc73K2GjOunyKxAifx6BHc1ckLcmoXRsGvBlF/SqkdrhR+k5TN9WePoWlbHEwEjhHTemoYU0hMgCtQc4jaw7wVSEE42jbMeVZJGd41a8eFHpBBpJiI9InE8ZiW7yEI31KGQ90AOcZanIPOXz7LmYsA9ZN4wZ2X0o+CPO2iQ5sjMYCh6wU4AU4axPd3a4Rwouew4KJZ0Orgz56MiXjL1KL4TuP+cISkIF1hOHf9tzHeEvK8OXT4TMQU++ED+5TyHjUp3i9lXH6u4bwLVT+ArTj7w7QvbfN/sdddOwjUKe2SeqkXku6FJLBvElgQ90CjN6l61FQ1HADWoCRAKSe7YijkvFi3xbWwm+JmT7wLX7XvUid14uKETMD79X+aUG8rOPAr3mwcbfqdYisEObHagicpxts3QFS5qFz9ghBoQfoR4Otv6kLPcMT5dFE09cB71np/t9N7qhqQ=", ITER=250000;
+const DATA="__DATA__", ITER=__ITER__;
 function b64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
 async function unlock(pw){
   const raw=b64(DATA), salt=raw.slice(0,16), iv=raw.slice(16,28), ct=raw.slice(28);
@@ -54,3 +79,23 @@ document.getElementById("f").addEventListener("submit",async ev=>{
 </script>
 </body>
 </html>
+"""
+
+def protect(src, dst, password, title):
+    plain = open(src, "rb").read()
+    salt, iv = os.urandom(16), os.urandom(12)
+    key = PBKDF2HMAC(hashes.SHA256(), 32, salt, ITER).derive(password.encode())
+    ct = AESGCM(key).encrypt(iv, plain, None)
+    data = base64.b64encode(salt + iv + ct).decode()
+    out = (TEMPLATE.replace("__TITLE__", html.escape(title))
+                   .replace("__ITER__", str(ITER))
+                   .replace("__DATA__", data))
+    open(dst, "w").write(out)
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--gen"]:
+        print(gen_password())
+    else:
+        if len(sys.argv[3]) < 20:
+            sys.exit("Refusing: password under 20 characters. Use --gen.")
+        protect(*sys.argv[1:5])
